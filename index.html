@@ -267,7 +267,15 @@ input[type=range]{accent-color:#ff5a5f;width:130px}
 .lesson .title{font-weight:700;font-size:15px}
 .lesson .sub{font-size:12.5px;color:var(--muted);margin-top:3px}
 .lesson .bar{margin-top:8px;max-width:320px}
-.lesson .actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.lesson .actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center}
+.grade{
+  width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:16px;
+  border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--muted);flex:0 0 auto
+}
+.grade.g5{background:rgba(55,214,122,.16);color:#59e38d;border-color:rgba(55,214,122,.45)}
+.grade.g4{background:rgba(91,157,255,.16);color:#8fbcff;border-color:rgba(91,157,255,.45)}
+.grade.g3{background:rgba(247,201,72,.14);color:#f7c948;border-color:rgba(247,201,72,.4)}
+.grade.g2{background:rgba(255,90,95,.14);color:#ff9a9d;border-color:rgba(255,90,95,.4)}
 @media (max-width:640px){
   .lesson{grid-template-columns:46px 1fr}
   .lesson .actions{grid-column:1 / -1;justify-content:flex-start}
@@ -352,6 +360,7 @@ input[type=range]{accent-color:#ff5a5f;width:130px}
     <button class="tab" data-go="writing">✍️ Письмо</button>
     <button class="tab" data-go="dict">📖 Словарь</button>
     <button class="tab" data-go="phrases">💬 Фразы</button>
+    <button class="tab" data-go="feedback">✉️ Отзыв</button>
     <button class="tab" data-go="settings">⚙️ Настройки</button>
   </nav>
 
@@ -956,12 +965,15 @@ const WORDS_BY_LEVEL = { 1: WORDS.filter(function (w) { return w.l === 1; }), 2:
 
 /* ---------- состояние ---------- */
 const LS_KEY = 'hanzi_trainer_v1';
+const APP_VERSION = '2026-12-06';
+const FEEDBACK_EMAIL = 'asglobal888@gmail.com';
 function defaultState() {
   return {
     items: {},
     settings: { tts: true, autoSpeak: true, showPinyin: true, rate: 0.95, voice: '', newPerDay: 20 },
     stats: { answers: 0, correct: 0, days: {}, newByDay: {} },
     timer: { left: 1800000, end: 0 },
+    lessonTests: {},
     profiles: [],
     active: -1
   };
@@ -977,13 +989,14 @@ function loadState() {
       d.stats.days = (raw.stats && raw.stats.days) || {};
       d.stats.newByDay = (raw.stats && raw.stats.newByDay) || {};
       d.timer = raw.timer || d.timer;
+      d.lessonTests = raw.lessonTests || {};
       d.profiles = Array.isArray(raw.profiles) ? raw.profiles : [];
       d.active = typeof raw.active === 'number' ? raw.active : -1;
     }
   } catch (e) { /* приватный режим — работаем в памяти */ }
   if (!d.profiles.length) {
     if (Object.keys(d.items).length) {
-      d.profiles = [{ name: 'Основной', pin: '', items: d.items, stats: d.stats, timer: d.timer, created: Date.now() }];
+      d.profiles = [{ name: 'Основной', pin: '', items: d.items, stats: d.stats, timer: d.timer, lessonTests: d.lessonTests, created: Date.now() }];
       d.active = 0;
     }
   } else if (d.active >= 0 && d.profiles[d.active]) {
@@ -991,6 +1004,7 @@ function loadState() {
     d.items = p.items || {};
     d.stats = p.stats || d.stats;
     d.timer = p.timer || d.timer;
+    d.lessonTests = p.lessonTests || {};
   }
   return d;
 }
@@ -1001,6 +1015,7 @@ function save() {
     p.items = state.items;
     p.stats = state.stats;
     p.timer = state.timer;
+    p.lessonTests = state.lessonTests;
   }
   try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}
 }
@@ -1194,6 +1209,7 @@ function toast(msg, ms) {
 let unlocked = false;
 let lockTarget = -1;
 let lockAdd = false;
+let pinVisible = false;
 
 function hashPin(pin) {
   let h = 2166136261;
@@ -1211,6 +1227,7 @@ function enterProfile(i) {
   state.items = p.items || (p.items = {});
   state.stats = p.stats || (p.stats = { answers: 0, correct: 0, days: {}, newByDay: {} });
   state.timer = p.timer || (p.timer = { left: PLAN_MS, end: 0 });
+  state.lessonTests = p.lessonTests || (p.lessonTests = {});
   unlocked = true;
   lockTarget = -1;
   lockAdd = false;
@@ -1236,6 +1253,7 @@ function handleProfileCreate() {
     items: {},
     stats: { answers: 0, correct: 0, days: {}, newByDay: {} },
     timer: { left: PLAN_MS, end: 0 },
+    lessonTests: {},
     created: Date.now()
   });
   enterProfile(state.profiles.length - 1);
@@ -1248,6 +1266,14 @@ function handleProfileUnlock() {
   if (!p.pin || hashPin(pin) === p.pin) enterProfile(lockTarget);
   else toast('Неверный PIN');
 }
+function profileLearned(p) {
+  let n = 0;
+  const items = (p && p.items) || {};
+  for (const k in items) {
+    if (items[k] && items[k].box >= 1) n += 1;
+  }
+  return n;
+}
 function htmlLock() {
   const profiles = state.profiles;
   if (lockAdd || !profiles.length) {
@@ -1256,8 +1282,9 @@ function htmlLock() {
       '<h2>Новый профиль</h2>' +
       '<p class="muted" style="font-size:14px">Имя и PIN — чтобы прогресс не смешивался и никто не зашёл случайно.</p>' +
       '<input id="prof-name" class="input" style="margin-top:8px" placeholder="Ваше имя" autocomplete="off" maxlength="20">' +
-      '<input id="prof-pin" class="input" placeholder="PIN (4 цифры)" inputmode="numeric" maxlength="4" type="password">' +
-      '<input id="prof-pin2" class="input" placeholder="Повторите PIN" inputmode="numeric" maxlength="4" type="password">' +
+      '<input id="prof-pin" class="input" placeholder="PIN (4 цифры)" inputmode="numeric" maxlength="4" type="' + (pinVisible ? 'text' : 'password') + '">' +
+      '<input id="prof-pin2" class="input" placeholder="Повторите PIN" inputmode="numeric" maxlength="4" type="' + (pinVisible ? 'text' : 'password') + '">' +
+      '<button class="btn sm btn-ghost" data-a="toggle-pin" style="margin-top:4px">' + (pinVisible ? '🙈 Скрыть PIN' : '👁 Показать PIN') + '</button>' +
       '<div class="btnrow" style="justify-content:flex-start">' +
       '<button class="btn btn-primary" data-a="profile-create">Создать профиль</button>' +
       (profiles.length ? '<button class="btn btn-ghost" data-a="profile-cancel">Назад</button>' : '') +
@@ -1270,16 +1297,20 @@ function htmlLock() {
     return '<div class="panel" style="max-width:420px;margin:40px auto">' +
       '<h2>' + esc(p.name) + '</h2>' +
       '<p class="muted" style="font-size:14px">Введите PIN, чтобы продолжить</p>' +
-      '<input id="lock-pin" class="input" placeholder="PIN" inputmode="numeric" type="password" maxlength="4">' +
+      '<input id="lock-pin" class="input" placeholder="PIN" inputmode="numeric" type="' + (pinVisible ? 'text' : 'password') + '" maxlength="4">' +
+      '<button class="btn sm btn-ghost" data-a="toggle-pin" style="margin-top:4px">' + (pinVisible ? '🙈 Скрыть PIN' : '👁 Показать PIN') + '</button>' +
       '<div class="btnrow" style="justify-content:flex-start">' +
       '<button class="btn btn-primary" data-a="profile-unlock">Войти</button>' +
       '<button class="btn btn-ghost" data-a="profile-cancel">Назад</button>' +
       '</div></div>';
   }
   const list = profiles.map(function (p, i) {
-    return '<button class="btn" style="width:100%;justify-content:flex-start;margin-bottom:8px" data-a="profile-pick" data-i="' + i + '">' +
-      '<span class="seal" style="width:34px;height:34px;font-size:20px;border-radius:9px;margin-right:10px">' + esc(p.name.slice(0, 1).toUpperCase()) + '</span>' +
-      esc(p.name) + (p.pin ? ' <span class="muted small">· PIN</span>' : '') + '</button>';
+    const done = profileLearned(p);
+    return '<button class="btn" style="width:100%;justify-content:flex-start;margin-bottom:8px;text-align:left" data-a="profile-pick" data-i="' + i + '">' +
+      '<span class="seal" style="width:38px;height:38px;font-size:21px;border-radius:10px;margin-right:12px">' + esc(p.name.slice(0, 1).toUpperCase()) + '</span>' +
+      '<span><span style="display:block;font-weight:700">' + esc(p.name) + (p.pin ? ' <span class="muted small">· PIN</span>' : '') + '</span>' +
+      '<span class="muted small" style="display:block;margin-top:2px">изучено ' + done + ' из ' + WORDS.length + '</span></span>' +
+      '</button>';
   }).join('');
   return '<div class="panel" style="max-width:520px;margin:40px auto">' +
     '<div class="seal" style="margin-bottom:14px">汉</div>' +
@@ -1288,6 +1319,15 @@ function htmlLock() {
     '<div style="margin-top:14px">' + list + '</div>' +
     '<button class="btn btn-ghost" data-a="profile-add">+ Добавить профиль</button>' +
     '</div>';
+}
+function togglePin() {
+  pinVisible = !pinVisible;
+  ['lock-pin', 'prof-pin', 'prof-pin2'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (el) el.type = pinVisible ? 'text' : 'password';
+  });
+  const btn = document.querySelector('[data-a="toggle-pin"]');
+  if (btn) btn.textContent = pinVisible ? '🙈 Скрыть PIN' : '👁 Показать PIN';
 }
 function initLock() {
   const pin = document.getElementById('lock-pin');
@@ -1479,6 +1519,12 @@ function nextChoice(kind) {
   e.answered = false;
   e.picked = null;
   if (e.i >= e.list.length) e.active = false;
+  if (kind === 'quiz' && e.i >= e.list.length && lessonTestIdx >= 0) {
+    const pct = Math.round(e.correct / e.list.length * 100);
+    if (!state.lessonTests) state.lessonTests = {};
+    state.lessonTests[lessonTestIdx] = pct;
+    save();
+  }
   rerender();
 }
 function checkWrite() {
@@ -1616,6 +1662,8 @@ function roundResult(kind) {
   const e = engines[kind];
   const pct = e.list.length ? Math.round(e.correct / e.list.length * 100) : 0;
   const verdict = pct >= 80 ? 'Отличный результат!' : pct >= 50 ? 'Хорошо, но есть что подтянуть.' : 'Стоит повторить слова в карточках.';
+  const lg = (kind === 'quiz' && lessonTestIdx >= 0) ? lessonGrade(lessonTestIdx) : null;
+  const gradeLine = lg ? ' Оценка: <b>' + lg + '</b> из 5.' : '';
   const wrongs = e.wrong.map(function (w) {
     return '<div class="row"><div class="h">' + esc(w.h) + '</div>' +
       '<div class="m"><div class="p">' + pinyinHTML(w.p) + '</div><div class="r">' + esc(w.r) + '</div></div>' +
@@ -1623,7 +1671,7 @@ function roundResult(kind) {
   }).join('');
   return '<div class="panel center">' +
     '<div class="score">' + pct + '%</div>' +
-    '<p class="muted">' + verdict + ' Верно ' + e.correct + ' из ' + e.list.length + '.</p>' +
+    '<p class="muted">' + verdict + ' Верно ' + e.correct + ' из ' + e.list.length + '.' + gradeLine + '</p>' +
     '<div class="btnrow">' +
     '<button class="btn btn-primary" data-a="retry-wrong" data-k="' + kind + '">Повторить ошибки' + (e.wrong.length ? ' (' + e.wrong.length + ')' : '') + '</button>' +
     '<button class="btn" data-a="start-' + kind + '">Новый раунд</button>' +
@@ -1743,6 +1791,24 @@ function lessonStats(l) {
     done: learned >= l.words.length
   };
 }
+let lessonTestIdx = -1;
+function gradeFromScore(pct) {
+  if (pct >= 90) return 5;
+  if (pct >= 70) return 4;
+  if (pct >= 50) return 3;
+  return 2;
+}
+function lessonGrade(i) {
+  const t = (state.lessonTests || {})[i];
+  return typeof t === 'number' ? gradeFromScore(t) : null;
+}
+function courseGrade() {
+  const keys = Object.keys(state.lessonTests || {});
+  if (!keys.length) return null;
+  let sum = 0;
+  keys.forEach(function (k) { sum += gradeFromScore(state.lessonTests[k]); });
+  return Math.round(sum / keys.length);
+}
 function startLesson(i) {
   const l = courseLessons()[i];
   if (!l) return;
@@ -1788,6 +1854,7 @@ function htmlCourse() {
       '<div class="sub">Слова ' + l.from + '–' + l.to + ' · изучено ' + st.learned + ' из ' + st.total + '</div>' +
       '<div class="bar"><i style="width:' + st.pct + '%"></i></div></div>' +
       '<div class="actions">' +
+      '<span class="grade g' + (lessonGrade(i) || 0) + '">' + (lessonGrade(i) || '—') + '</span>' +
       '<button class="btn sm btn-primary" data-a="lesson-open" data-i="' + i + '">Открыть</button>' +
       '<button class="btn sm" data-a="lesson-test" data-i="' + i + '">Тест</button>' +
       '</div></div>';
@@ -1913,7 +1980,7 @@ function htmlLesson() {
     '<div class="lesson-head"><div>' +
     '<div class="eyebrow">Урок ' + L.n + ' · HSK ' + L.level + '</div>' +
     '<h2 style="margin:2px 0 4px">' + esc(G.topic) + '</h2>' +
-    '<div class="muted small">Слова ' + L.from + '–' + L.to + ' · изучено ' + st.learned + ' из ' + st.total + '</div>' +
+    '<div class="muted small">Слова ' + L.from + '–' + L.to + ' · изучено ' + st.learned + ' из ' + st.total + ' · оценка ' + (lessonGrade(idx) || '—') + '</div>' +
     '</div><button class="btn sm btn-ghost" data-a="lesson-back">← К программе</button></div>' +
     '<div class="bar" style="margin:10px 0 14px"><i style="width:' + st.pct + '%"></i></div>' +
     '<div class="btnrow" style="justify-content:flex-start;margin:0">' +
@@ -2022,6 +2089,7 @@ function htmlHome() {
     '<div class="stat"><div class="k">Серия</div><div class="v">' + o.streak + '<small> дн.</small></div><div class="muted small" style="margin-top:8px">занимайтесь каждый день</div></div>' +
     '<div class="stat"><div class="k">Точность</div><div class="v">' + o.acc + '<small> %</small></div><div class="muted small" style="margin-top:8px">по всем ответам</div></div>' +
     '<div class="stat"><div class="k">Сегодня</div><div class="v">' + o.reviewsToday + '<small> повторений</small></div><div class="muted small" style="margin-top:8px">новых: ' + o.newToday + '</div></div>' +
+    '<div class="stat"><div class="k">Оценка курса</div><div class="v">' + (courseGrade() || '—') + (courseGrade() ? '<small> / 5</small>' : '') + '</div><div class="muted small" style="margin-top:8px">по тестам уроков</div></div>' +
     '</div>';
 
   const split1 = '<div class="split" style="margin-top:16px">' +
@@ -2050,6 +2118,52 @@ function htmlHome() {
     '</ol></div></div>';
 
   return hero + planHTML() + stats + split1 + split2;
+}
+
+/* ============================================================
+   ОБРАТНАЯ СВЯЗЬ
+   ============================================================ */
+function feedbackText() {
+  const ta = document.getElementById('fb-text');
+  return ta ? ta.value.trim() : '';
+}
+function sendFeedback() {
+  const text = feedbackText();
+  if (text.length < 3) { toast('Напишите сообщение'); return; }
+  const prof = state.profiles[state.active] ? state.profiles[state.active].name : '';
+  const subject = 'Отзыв о тренажёре китайского' + (prof ? ' — ' + prof : '');
+  const body = text + '\n\n— ' + (prof || 'без имени') + '\n' + location.href;
+  const url = 'mailto:' + FEEDBACK_EMAIL + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+  try {
+    window.location.href = url;
+    toast('Открываю почтовое приложение…');
+  } catch (e) { toast('Не удалось открыть почту'); }
+}
+function copyFeedback() {
+  const text = feedbackText();
+  if (text.length < 3) { toast('Напишите сообщение'); return; }
+  const done = function () { toast('Текст скопирован — вставьте его в письмо или мессенджер'); };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(function () { toast('Не удалось скопировать'); });
+    } else {
+      const ta = document.getElementById('fb-text');
+      if (ta) { ta.focus(); ta.select(); document.execCommand('copy'); done(); }
+    }
+  } catch (e) { toast('Не удалось скопировать'); }
+}
+function htmlFeedback() {
+  const prof = state.profiles[state.active] ? state.profiles[state.active].name : '';
+  return '<div class="panel" style="max-width:640px">' +
+    '<h2>Обратная связь</h2>' +
+    '<p class="muted" style="font-size:14px;line-height:1.6">Напишите, что понравилось, что не работает или чего не хватает. Сообщение откроется в вашем почтовом приложении — останется нажать «Отправить».</p>' +
+    '<textarea id="fb-text" class="input" rows="6" placeholder="Ваше сообщение…" style="min-height:150px;resize:vertical;font-family:inherit"></textarea>' +
+    '<div class="btnrow" style="justify-content:flex-start">' +
+    '<button class="btn btn-primary" data-a="feedback-send">✉️ Отправить</button>' +
+    '<button class="btn btn-ghost" data-a="feedback-copy">Скопировать текст</button>' +
+    '</div>' +
+    '<p class="hint" style="text-align:left">Отзыв уйдёт на ' + esc(FEEDBACK_EMAIL) + (prof ? '. Подпишется: ' + esc(prof) : '') + '.</p>' +
+    '</div>';
 }
 
 /* ============================================================
@@ -2119,6 +2233,12 @@ function htmlSettings() {
     '</div>' +
 
     '<div class="panel" style="margin-top:16px">' +
+    '<div class="section-title"><h3>Обновления</h3><span class="muted">версия ' + APP_VERSION + '</span></div>' +
+    '<p class="muted" style="font-size:14px;line-height:1.6;margin:0 0 12px">Приложение обновляется само, когда вы открываете его с интернетом. Переустанавливать ничего не нужно — профили и прогресс сохраняются.</p>' +
+    '<button class="btn" data-a="check-updates">Проверить обновления</button>' +
+    '</div>' +
+
+    '<div class="panel" style="margin-top:16px">' +
     '<div class="section-title"><h3>О тренажёре</h3></div>' +
     '<p class="muted" style="font-size:14px;line-height:1.6;margin:0">' + WORDS.length + ' ' + plural(WORDS.length, 'слово', 'слова', 'слов') + ' уровня HSK 1–2 и ' + PHRASES.length + ' ' + plural(PHRASES.length, 'разговорная фраза', 'разговорные фразы', 'разговорных фраз') + '. Интервальное повторение возвращает слово через 1, 3, 7, 16, 35 и 90 дней. Озвучка — встроенный синтез речи, поэтому голос зависит от системы. Работает офлайн, без регистрации и без сбора данных.</p>' +
     '</div>';
@@ -2139,6 +2259,7 @@ const RENDER = {
   writing: htmlWrite,
   dict: htmlDict,
   phrases: htmlPhrases,
+  feedback: htmlFeedback,
   settings: htmlSettings
 };
 function updateHeader() {
@@ -2226,6 +2347,7 @@ const INIT = {
   writing: initWriting,
   dict: initDict,
   phrases: function () {},
+  feedback: function () {},
   settings: initSettings
 };
 function show(v) {
@@ -2314,7 +2436,7 @@ function importFile(ev) {
         state.items = items;
         state.stats = stats;
         state.timer = d.timer || state.timer;
-        state.profiles = [{ name: 'Импорт', pin: '', items: items, stats: stats, timer: state.timer, created: Date.now() }];
+        state.profiles = [{ name: 'Импорт', pin: '', items: items, stats: stats, timer: state.timer, lessonTests: {}, created: Date.now() }];
         state.active = 0;
         unlocked = true;
       }
@@ -2370,9 +2492,9 @@ document.addEventListener('click', function (ev) {
       newCardSession(true);
       show('cards');
       break;
-    case 'start-quiz': startRound('quiz'); break;
-    case 'start-listen': startRound('listen'); break;
-    case 'start-write': startRound('write'); break;
+    case 'start-quiz': lessonTestIdx = -1; startRound('quiz'); break;
+    case 'start-listen': lessonTestIdx = -1; startRound('listen'); break;
+    case 'start-write': lessonTestIdx = -1; startRound('write'); break;
     case 'quiz-answer': answerChoice('quiz', +el.getAttribute('data-i')); break;
     case 'listen-answer': answerChoice('listen', +el.getAttribute('data-i')); break;
     case 'quiz-next': nextChoice('quiz'); break;
@@ -2403,9 +2525,24 @@ document.addEventListener('click', function (ev) {
       break;
     case 'profile-add': lockAdd = true; lockTarget = -1; show('lock'); break;
     case 'profile-switch': unlocked = false; lockTarget = -1; lockAdd = false; show('lock'); break;
+    case 'toggle-pin': togglePin(); break;
+    case 'feedback-send': sendFeedback(); break;
+    case 'feedback-copy': copyFeedback(); break;
+    case 'check-updates':
+      try {
+        if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+          navigator.serviceWorker.getRegistrations().then(function (rs) {
+            rs.forEach(function (r) { r.update(); });
+          }).catch(function () {});
+        }
+      } catch (e) {}
+      toast('Проверяю обновления…');
+      setTimeout(function () { try { location.reload(); } catch (e) {} }, 900);
+      break;
     case 'lesson-test': {
-      const l = courseLessons()[+el.getAttribute('data-i')];
-      if (l) startRound('quiz', l.words.slice());
+      const idx = +el.getAttribute('data-i');
+      const l = courseLessons()[idx];
+      if (l) { lessonTestIdx = idx; startRound('quiz', l.words.slice()); }
       break;
     }
     case 'timer-toggle': timerToggle(); break;
