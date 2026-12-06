@@ -961,7 +961,9 @@ function defaultState() {
     items: {},
     settings: { tts: true, autoSpeak: true, showPinyin: true, rate: 0.95, voice: '', newPerDay: 20 },
     stats: { answers: 0, correct: 0, days: {}, newByDay: {} },
-    timer: { left: 1800000, end: 0 }
+    timer: { left: 1800000, end: 0 },
+    profiles: [],
+    active: -1
   };
 }
 function loadState() {
@@ -975,12 +977,31 @@ function loadState() {
       d.stats.days = (raw.stats && raw.stats.days) || {};
       d.stats.newByDay = (raw.stats && raw.stats.newByDay) || {};
       d.timer = raw.timer || d.timer;
+      d.profiles = Array.isArray(raw.profiles) ? raw.profiles : [];
+      d.active = typeof raw.active === 'number' ? raw.active : -1;
     }
   } catch (e) { /* приватный режим — работаем в памяти */ }
+  if (!d.profiles.length) {
+    if (Object.keys(d.items).length) {
+      d.profiles = [{ name: 'Основной', pin: '', items: d.items, stats: d.stats, timer: d.timer, created: Date.now() }];
+      d.active = 0;
+    }
+  } else if (d.active >= 0 && d.profiles[d.active]) {
+    const p = d.profiles[d.active];
+    d.items = p.items || {};
+    d.stats = p.stats || d.stats;
+    d.timer = p.timer || d.timer;
+  }
   return d;
 }
 let state = loadState();
 function save() {
+  if (state.active >= 0 && state.profiles[state.active]) {
+    const p = state.profiles[state.active];
+    p.items = state.items;
+    p.stats = state.stats;
+    p.timer = state.timer;
+  }
   try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}
 }
 
@@ -1165,6 +1186,123 @@ function toast(msg, ms) {
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(function () { el.classList.remove('show'); }, ms || 2300);
+}
+
+/* ============================================================
+   ПРОФИЛИ И ВХОД
+   ============================================================ */
+let unlocked = false;
+let lockTarget = -1;
+let lockAdd = false;
+
+function hashPin(pin) {
+  let h = 2166136261;
+  const s = 'hanzi:' + String(pin);
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16) + ':' + s.length;
+}
+function enterProfile(i) {
+  const p = state.profiles[i];
+  if (!p) return;
+  state.active = i;
+  state.items = p.items || (p.items = {});
+  state.stats = p.stats || (p.stats = { answers: 0, correct: 0, days: {}, newByDay: {} });
+  state.timer = p.timer || (p.timer = { left: PLAN_MS, end: 0 });
+  unlocked = true;
+  lockTarget = -1;
+  lockAdd = false;
+  save();
+  show('home');
+}
+function handleProfileCreate() {
+  const nameEl = document.getElementById('prof-name');
+  const pinEl = document.getElementById('prof-pin');
+  const pin2El = document.getElementById('prof-pin2');
+  const name = (nameEl ? nameEl.value : '').trim();
+  const pin = (pinEl ? pinEl.value : '').trim();
+  const pin2 = (pin2El ? pin2El.value : '').trim();
+  if (name.length < 1) { toast('Введите имя'); return; }
+  if (!/^\d{4}$/.test(pin)) { toast('PIN — ровно 4 цифры'); return; }
+  if (pin !== pin2) { toast('PIN-коды не совпадают'); return; }
+  if (state.profiles.some(function (p) { return p.name.toLowerCase() === name.toLowerCase(); })) {
+    toast('Такое имя уже есть'); return;
+  }
+  state.profiles.push({
+    name: name,
+    pin: hashPin(pin),
+    items: {},
+    stats: { answers: 0, correct: 0, days: {}, newByDay: {} },
+    timer: { left: PLAN_MS, end: 0 },
+    created: Date.now()
+  });
+  enterProfile(state.profiles.length - 1);
+}
+function handleProfileUnlock() {
+  const p = state.profiles[lockTarget];
+  if (!p) return;
+  const el = document.getElementById('lock-pin');
+  const pin = (el ? el.value : '').trim();
+  if (!p.pin || hashPin(pin) === p.pin) enterProfile(lockTarget);
+  else toast('Неверный PIN');
+}
+function htmlLock() {
+  const profiles = state.profiles;
+  if (lockAdd || !profiles.length) {
+    return '<div class="panel" style="max-width:520px;margin:40px auto">' +
+      '<div class="seal" style="margin-bottom:14px">汉</div>' +
+      '<h2>Новый профиль</h2>' +
+      '<p class="muted" style="font-size:14px">Имя и PIN — чтобы прогресс не смешивался и никто не зашёл случайно.</p>' +
+      '<input id="prof-name" class="input" style="margin-top:8px" placeholder="Ваше имя" autocomplete="off" maxlength="20">' +
+      '<input id="prof-pin" class="input" placeholder="PIN (4 цифры)" inputmode="numeric" maxlength="4" type="password">' +
+      '<input id="prof-pin2" class="input" placeholder="Повторите PIN" inputmode="numeric" maxlength="4" type="password">' +
+      '<div class="btnrow" style="justify-content:flex-start">' +
+      '<button class="btn btn-primary" data-a="profile-create">Создать профиль</button>' +
+      (profiles.length ? '<button class="btn btn-ghost" data-a="profile-cancel">Назад</button>' : '') +
+      '</div>' +
+      '<p class="hint" style="text-align:left">PIN хранится только на этом устройстве и защищает от случайного входа, а не от подбора.</p>' +
+      '</div>';
+  }
+  if (lockTarget >= 0 && profiles[lockTarget]) {
+    const p = profiles[lockTarget];
+    return '<div class="panel" style="max-width:420px;margin:40px auto">' +
+      '<h2>' + esc(p.name) + '</h2>' +
+      '<p class="muted" style="font-size:14px">Введите PIN, чтобы продолжить</p>' +
+      '<input id="lock-pin" class="input" placeholder="PIN" inputmode="numeric" type="password" maxlength="4">' +
+      '<div class="btnrow" style="justify-content:flex-start">' +
+      '<button class="btn btn-primary" data-a="profile-unlock">Войти</button>' +
+      '<button class="btn btn-ghost" data-a="profile-cancel">Назад</button>' +
+      '</div></div>';
+  }
+  const list = profiles.map(function (p, i) {
+    return '<button class="btn" style="width:100%;justify-content:flex-start;margin-bottom:8px" data-a="profile-pick" data-i="' + i + '">' +
+      '<span class="seal" style="width:34px;height:34px;font-size:20px;border-radius:9px;margin-right:10px">' + esc(p.name.slice(0, 1).toUpperCase()) + '</span>' +
+      esc(p.name) + (p.pin ? ' <span class="muted small">· PIN</span>' : '') + '</button>';
+  }).join('');
+  return '<div class="panel" style="max-width:520px;margin:40px auto">' +
+    '<div class="seal" style="margin-bottom:14px">汉</div>' +
+    '<h2>Кто занимается?</h2>' +
+    '<p class="muted" style="font-size:14px">У каждого профиля свой прогресс.</p>' +
+    '<div style="margin-top:14px">' + list + '</div>' +
+    '<button class="btn btn-ghost" data-a="profile-add">+ Добавить профиль</button>' +
+    '</div>';
+}
+function initLock() {
+  const pin = document.getElementById('lock-pin');
+  if (pin) {
+    pin.focus();
+    pin.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); handleProfileUnlock(); }
+    });
+  }
+  const name = document.getElementById('prof-name');
+  if (name) name.focus();
+  const p2 = document.getElementById('prof-pin2');
+  if (p2) p2.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); handleProfileCreate(); }
+  });
 }
 
 /* ============================================================
@@ -1946,7 +2084,15 @@ function htmlSettings() {
         '<p class="muted" style="margin:0;font-size:14px;line-height:1.6">Добавьте приложение на главный экран — оно будет запускаться без браузера и работать без интернета.</p>' +
         '<div class="btnrow" style="justify-content:flex-start"><button class="btn btn-primary" data-a="install">📲 Установить приложение</button>' +
         '<span class="muted small">на iPhone: «Поделиться» → «На экран „Домой“»</span></div></div>';
+  const prof = state.profiles[state.active] || { name: '—' };
   return '<div class="panel">' +
+    '<div class="section-title"><h3>Профиль</h3><span class="muted">' + esc(prof.name) + '</span></div>' +
+    '<p class="muted" style="margin:0 0 12px;font-size:14px;line-height:1.6">У каждого профиля свой прогресс. PIN защищает от случайного входа, но не шифрует данные.</p>' +
+    '<div class="btnrow" style="justify-content:flex-start;margin:0">' +
+    '<button class="btn" data-a="profile-switch">Сменить профиль</button>' +
+    '<button class="btn" data-a="profile-add">Добавить профиль</button>' +
+    '</div></div>' +
+    '<div class="panel" style="margin-top:16px">' +
     '<h2>Настройки</h2>' +
     '<div class="kv"><div><b>Озвучка</b><div class="muted">Произношение через синтез речи браузера</div></div><input type="checkbox" id="set-tts"' + (s.tts ? ' checked' : '') + '></div>' +
     '<div class="kv"><div><b>Автопроизношение</b><div class="muted">Проговаривать новое слово на карточке</div></div><input type="checkbox" id="set-auto"' + (s.autoSpeak ? ' checked' : '') + '></div>' +
@@ -1986,6 +2132,7 @@ const RENDER = {
   course: htmlCourse,
   lesson: htmlLesson,
   speak: htmlSpeak,
+  lock: htmlLock,
   cards: htmlCards,
   quiz: function () { return htmlChoice('quiz'); },
   listen: function () { return htmlChoice('listen'); },
@@ -2072,6 +2219,7 @@ const INIT = {
   course: function () {},
   lesson: function () {},
   speak: function () {},
+  lock: initLock,
   cards: function () {},
   quiz: function () { initChoice('quiz'); },
   listen: function () { initChoice('listen'); },
@@ -2081,6 +2229,7 @@ const INIT = {
   settings: initSettings
 };
 function show(v) {
+  if (!unlocked) v = 'lock';
   if (!RENDER[v]) v = 'home';
   current = v;
   const host = document.getElementById('view');
@@ -2092,6 +2241,8 @@ function show(v) {
   host.style.animation = '';
   const tabs = document.querySelectorAll('#tabs .tab');
   for (let i = 0; i < tabs.length; i++) tabs[i].classList.toggle('active', tabs[i].getAttribute('data-go') === v);
+  const tabsWrap = document.getElementById('tabs');
+  if (tabsWrap) tabsWrap.style.display = (v === 'lock' ? 'none' : '');
   updateHeader();
   if (v !== 'dict') window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -2227,6 +2378,16 @@ document.addEventListener('click', function (ev) {
     case 'speak-skip': speakNext(false); break;
     case 'speak-restart': startSpeakLesson(activeLesson); break;
     case 'speak-start-current': startSpeakLesson(activeLesson); break;
+    case 'profile-pick': lockTarget = +el.getAttribute('data-i'); rerender(); break;
+    case 'profile-unlock': handleProfileUnlock(); break;
+    case 'profile-create': handleProfileCreate(); break;
+    case 'profile-cancel':
+      lockTarget = -1;
+      lockAdd = false;
+      if (unlocked) { show('home'); } else { rerender(); }
+      break;
+    case 'profile-add': lockAdd = true; lockTarget = -1; show('lock'); break;
+    case 'profile-switch': unlocked = false; lockTarget = -1; lockAdd = false; show('lock'); break;
     case 'lesson-test': {
       const l = courseLessons()[+el.getAttribute('data-i')];
       if (l) startRound('quiz', l.words.slice());
@@ -2308,7 +2469,13 @@ window.addEventListener('appinstalled', function () {
   if (sub) {
     sub.textContent = 'HSK 1–2 · ' + WORDS.length + ' ' + plural(WORDS.length, 'слово', 'слова', 'слов') + ' · ' + PHRASES.length + ' ' + plural(PHRASES.length, 'фраза', 'фразы', 'фраз');
   }
-  show('home');
+  if (state.active >= 0 && state.profiles[state.active] && !state.profiles[state.active].pin) {
+    unlocked = true;
+    show('home');
+  } else {
+    unlocked = false;
+    show('lock');
+  }
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     const register = function () {
       navigator.serviceWorker.register('./sw.js').catch(function () { /* офлайн-кэш недоступен — не критично */ });
