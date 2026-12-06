@@ -2297,15 +2297,30 @@ function importFile(ev) {
     try {
       const d = JSON.parse(String(reader.result));
       if (!d || typeof d !== 'object') throw new Error('bad');
-      const s = defaultState();
-      s.items = d.items || {};
-      Object.assign(s.settings, d.settings || {});
-      Object.assign(s.stats, d.stats || {});
-      s.stats.days = (d.stats && d.stats.days) || {};
-      s.stats.newByDay = (d.stats && d.stats.newByDay) || {};
-      state = s;
+      const items = d.items || {};
+      const stats = Object.assign({ answers: 0, correct: 0, days: {}, newByDay: {} }, d.stats || {});
+      stats.days = (d.stats && d.stats.days) || {};
+      stats.newByDay = (d.stats && d.stats.newByDay) || {};
+      if (state.active >= 0 && state.profiles[state.active]) {
+        const p = state.profiles[state.active];
+        p.items = items;
+        p.stats = stats;
+        p.timer = d.timer || { left: PLAN_MS, end: 0 };
+        state.items = p.items;
+        state.stats = p.stats;
+        state.timer = p.timer;
+      } else {
+        state = defaultState();
+        state.items = items;
+        state.stats = stats;
+        state.timer = d.timer || state.timer;
+        state.profiles = [{ name: 'Импорт', pin: '', items: items, stats: stats, timer: state.timer, created: Date.now() }];
+        state.active = 0;
+        unlocked = true;
+      }
+      Object.assign(state.settings, d.settings || {});
       save();
-      toast('Прогресс загружен');
+      toast('Прогресс загружен в текущий профиль');
       show('home');
     } catch (err) { toast('Не удалось прочитать файл'); }
   };
