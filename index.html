@@ -571,6 +571,14 @@ const I18N = {
 
   /* ---------- словарь и фразы ---------- */
   'dict.title': { ru: 'Словарь', zh: '词典' },
+  'dict.bigTitle': { ru: 'Полный словарь', zh: '完整词典' },
+  'dict.brand': { ru: 'CC-CEDICT · 121 тыс. слов', zh: 'CC-CEDICT · 12 万词' },
+  'dict.searchAll': { ru: 'Искать во всём словаре', zh: '在完整词典中搜索' },
+  'dict.loading': { ru: 'Загружаю словарь…', zh: '正在加载词典…' },
+  'dict.noResults': { ru: 'В полном словаре ничего не найдено.', zh: '完整词典中没有找到。' },
+  'dict.results': { ru: 'результатов', zh: '条结果' },
+  'dict.typeQuery': { ru: 'Введите слово, иероглиф или пиньинь.', zh: '请输入词、汉字或拼音。' },
+  'dict.offline': { ru: 'Словарь не загрузился: нужен интернет (файл 8 МБ, потом кэшируется).', zh: '词典加载失败：需要联网（8 MB，之后会缓存）。' },
   'dict.search': { ru: 'Поиск: 爱, ai, любовь…', zh: '搜索：汉字、拼音、释义…' },
   'dict.all': { ru: 'Все слова', zh: '全部' },
   'dict.empty': { ru: 'Ничего не найдено. Попробуйте «爱», «ai» или «любить».', zh: '没有找到，换个写法试试。' },
@@ -1784,7 +1792,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const DAY_MS = 86400000;
 const BOX_DAYS = [0, 1, 3, 7, 16, 35, 90];
 const PLAN_MS = 30 * 60000;
-const APP_VERSION = '2026-12-10';
+const APP_VERSION = '2026-12-11';
 const FEEDBACK_EMAIL = 'asglobal888@gmail.com';
 const AUTHOR_PHONE = '+79150542523';
 const AUTHOR_TG = 'ALEVd1985';
@@ -2896,6 +2904,43 @@ function dictRows() {
       '</div>';
   }).join('');
 }
+let dictAllCache = null, dictAllPromise = null;
+function loadDictAll() {
+  if (dictAllCache) return Promise.resolve(dictAllCache);
+  if (dictAllPromise) return dictAllPromise;
+  dictAllPromise = fetch('assets/dict.json', { cache: 'force-cache' })
+    .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function (j) { dictAllCache = j.items || []; return dictAllCache; });
+  return dictAllPromise;
+}
+function dictAllSearch() {
+  const host = document.getElementById('dict-all-rows');
+  if (!host) return;
+  const q = (dictState.q || '').trim().toLowerCase();
+  if (!q) { host.innerHTML = '<p class="muted" style="padding:14px;text-align:center">' + t('dict.typeQuery') + '</p>'; return; }
+  host.innerHTML = '<p class="muted" style="padding:14px;text-align:center">' + t('dict.loading') + '</p>';
+  const nq = normPinyin(q);
+  loadDictAll().then(function (items) {
+    const res = [];
+    for (let i = 0; i < items.length && res.length < 60; i++) {
+      const it = items[i];
+      if (it[0].indexOf(q) !== -1 || it[2].toLowerCase().indexOf(q) !== -1 || (nq && normPinyin(it[1]).indexOf(nq) !== -1)) res.push(it);
+    }
+    if (!res.length) {
+      host.innerHTML = '<p class="muted" style="padding:16px;text-align:center">' + t('dict.noResults') + '</p>';
+      return;
+    }
+    host.innerHTML = '<p class="muted small" style="margin:0 0 8px">' + res.length + ' ' + t('dict.results') + '</p>' + res.map(function (it) {
+      return '<div class="row">' +
+        '<div class="h">' + esc(it[0]) + '</div>' +
+        '<div class="m"><div class="p">' + esc(it[1]) + '</div><div class="r">' + esc(it[2]) + '</div></div>' +
+        '<div class="rowend"><button class="btn sm btn-ghost" data-a="speak" data-t="' + esc(it[0]) + '">🔊</button></div>' +
+        '</div>';
+    }).join('');
+  }).catch(function () {
+    host.innerHTML = '<p class="muted" style="padding:16px;text-align:center">' + t('dict.offline') + '</p>';
+  });
+}
 function htmlDict() {
   const pills = [{ id: 0, label: t('dict.all') }].concat(activePack().levels.map(function (l) {
     return { id: l.id, label: l.code };
@@ -2909,6 +2954,11 @@ function htmlDict() {
     }).join('') +
     '</div>' +
     '<div class="rows" id="dict-rows">' + dictRows() + '</div>' +
+    '<div style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">' +
+    '<div class="section-title"><h3 style="font-size:15px">' + esc(t('dict.bigTitle')) + '</h3><span class="muted">' + esc(t('dict.brand')) + '</span></div>' +
+    '<button class="btn" data-a="dict-all">' + esc(t('dict.searchAll')) + '</button>' +
+    '<div class="rows" id="dict-all-rows" style="margin-top:10px"></div>' +
+    '</div>' +
     '</div>';
 }
 function htmlPhrases() {
@@ -4100,6 +4150,7 @@ document.addEventListener('click', function (ev) {
     case 'timer-reset': timerReset(); break;
     case 'plan-repeat': go('cards'); break;
     case 'plan-listen': go('listen'); break;
+    case 'dict-all': dictAllSearch(); break;
     case 'dict-level':
       dictState.level = +el.getAttribute('data-l');
       rerender();
