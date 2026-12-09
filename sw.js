@@ -1,6 +1,6 @@
 /* Service worker: офлайн-кэш приложения «Тренажёр китайского».
    При обновлении index.html поднимите версию CACHE. */
-const CACHE = 'hanzi-trainer-v2';
+const CACHE = 'hanzi-trainer-v4';
 const ASSETS = [
   './index.html',
   './manifest.json',
